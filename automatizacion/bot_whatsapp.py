@@ -801,9 +801,51 @@ def _chat_abierto_exacto(page):
     return _clave_exacta(titulo) if titulo else None
 
 
+# Carteles de WhatsApp Web que tapan la página y hacen fallar los clics (26/11: «Recibe notificaciones de WhatsApp» frenó
+# un envío ~3 min). Solo se tocan los que el nombre del cartel identifica como aviso/novedad.
+_SELECTOR_CARTELES = ('[role="dialog"][aria-label*="notific" i], [role="dialog"][aria-label*="novedad" i], '
+                      '[role="dialog"][aria-label*="what\'s new" i], [role="dialog"][aria-label*="what’s new" i]')
+_BOTON_DESCARTAR = re.compile(r"^\s*(Ahora no|Más tarde|Mas tarde|No,? gracias|Descartar|Omitir|Cerrar|Not now|Later|"
+                              r"No thanks|Dismiss|Close)\s*$", re.I)
+
+
+def _cerrar_carteles(page):
+    """Cierra un cartel de aviso de WhatsApp Web que tape la pantalla: primero el botón de 'ahora no / cerrar' (NUNCA
+    'Activar' ni nada que acepte), después la X, y si no hay nada, Escape. No envía ni borra nada, y nunca lanza error."""
+    try:
+        for _ in range(3):
+            carteles = page.locator(_SELECTOR_CARTELES)
+            if carteles.count() == 0:
+                return
+            cartel = carteles.first
+            nombre = (cartel.get_attribute("aria-label") or "").strip()
+            boton = cartel.locator("button, [role='button']").filter(has_text=_BOTON_DESCARTAR)
+            equis = cartel.locator('[aria-label="Cerrar"], [aria-label="Close"], [data-icon="x"], [data-icon="close"]')
+            if boton.count():
+                boton.first.click(timeout=3000)
+                como = "botón"
+            elif equis.count():
+                equis.first.click(timeout=3000)
+                como = "X"
+            else:
+                como = "Escape"
+                page.keyboard.press("Escape")
+            page.wait_for_timeout(800)
+            if page.locator(_SELECTOR_CARTELES).count() == 0:
+                print(f"  ℹ️ Cerré el cartel de WhatsApp «{nombre}» ({como}).")
+                return
+            if como == "Escape":
+                texto = " ".join((cartel.inner_text(timeout=2000) or "").split())[:200]
+                print(f"  ⚠️ No pude cerrar el cartel de WhatsApp «{nombre}». Dice: {texto}")
+                return
+    except Exception as error:
+        print(f"  ⚠️ No pude revisar los carteles de WhatsApp ({type(error).__name__}).")
+
+
 def abrir_grupo(page, nombre):
     """Abre el grupo buscándolo por nombre y comprueba que el chat abierto sea ESE grupo."""
     exacto = _clave_exacta(nombre)
+    _cerrar_carteles(page)
     if _chat_abierto_exacto(page) == exacto:
         return
     page.keyboard.press("Control+Alt+/")               # atajo de WhatsApp Web: foco en el buscador
@@ -1052,6 +1094,7 @@ def enviar_foto_con_texto(page, producto, id_base=None):
     else:
         foto = obtener_foto(producto["foto"])
     copiar_imagen_al_portapapeles(foto)
+    _cerrar_carteles(page)                  # un cartel de aviso tapaba la caja de texto (26/11)
     _cerrar_vista_previa(page)              # una vista previa colgada taparía la caja de texto
     if id_base is None:
         id_base, _ = _ultima_fila(page)
@@ -1077,6 +1120,7 @@ def enviar_foto_con_texto(page, producto, id_base=None):
 
 
 def enviar_texto(page, texto, id_base=None):
+    _cerrar_carteles(page)
     if id_base is None:
         id_base, _ = _ultima_fila(page)
     page.locator('div[contenteditable="true"]').last.click()
