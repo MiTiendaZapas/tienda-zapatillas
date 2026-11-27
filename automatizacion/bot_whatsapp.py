@@ -254,6 +254,21 @@ MENSAJE_PRECIOS_NECESER = (
 )
 
 
+# 26/11: la foto de portada de cada modelo es la que tiene la tienda de L.A IMP (si cargó una propia); si no, la del proveedor.
+# Se lee del mismo panel que el neceser (URL_PANEL_NECESER, fotos en URL_FOTOS_PANEL_NECESER).
+# Links que se mandan al final de todo (después del mensaje de la tienda propia), cada uno en su mensaje:
+LINK_TIENDA_PEDIDOS = "https://mitiendastock.com/laimp/mayorista/"   # tienda para revendedores (modelo, talle, pedido por WhatsApp)
+LINK_CATALOGO_COMPARTIR = "https://mitiendastock.com/catalogo/"      # catálogo para compartir: solo fotos, sin precios
+MENSAJE_LINK_TIENDA = (
+    "🛒 *Para hacer sus pedidos* 👇\n"
+    f"{LINK_TIENDA_PEDIDOS}"
+)
+MENSAJE_LINK_CATALOGO = (
+    "📸 *Catálogo para compartir con sus clientes* (solo fotos, sin precios) 👇\n"
+    f"{LINK_CATALOGO_COMPARTIR}"
+)
+
+
 class SesionVencida(Exception):
     """WhatsApp Web pide vincular de nuevo (código QR)."""
 
@@ -553,11 +568,37 @@ def _ojotas_de_casa(catalogo):
     return conocidas | con_pares
 
 
+def cargar_portadas_laimp():
+    """Portadas PROPIAS de la tienda de L.A IMP: ({id: url}, {nombre normalizado: url}). Solo entran las fotos que L.A IMP
+    cargó él (rutas relativas del panel); si la portada es la del proveedor no hace falta. Si algo falla devuelve vacío:
+    el bot sigue con las fotos del proveedor (la portada nueva nunca debe cortar ni demorar la tanda)."""
+    por_id, por_nombre = {}, {}
+    try:
+        datos = json.loads(_descargar(f"{URL_PANEL_NECESER}?t={int(time.time())}", reintentos=2).decode("utf-8"))
+        for item in datos.get("products", []):
+            imagenes = item.get("images") or []
+            lg = imagenes[0].get("lg") if imagenes else None
+            if not lg or lg.startswith("http") or item.get("hidden"):
+                continue
+            por_id[item["id"]] = URL_FOTOS_PANEL_NECESER + lg
+            if str(item["id"]).startswith("m-"):      # los de casa del catálogo ("casa-...") se reconocen por nombre
+                por_nombre[_solo_alfanumerico(item.get("name"))] = URL_FOTOS_PANEL_NECESER + lg
+        print(f"🖼️ Portadas propias de la tienda de L.A IMP: {len(por_id)} modelos.")
+    except Exception as error:
+        print(f"⚠️ No pude leer las portadas de la tienda ({type(error).__name__}: {error}): se mandan las fotos del proveedor.")
+        return {}, {}
+    return por_id, por_nombre
+
+
 def armar_productos(catalogo, g5=False):
     """Lista de {id, name, texto, foto} en el orden del catálogo (stock de casa primero).
-    Con g5=True el texto lleva arriba la calidad y los talles se aclaran como europeos."""
+    Con g5=True el texto lleva arriba la calidad y los talles se aclaran como europeos.
+    En BR/ojotas, si la tienda de L.A IMP tiene portada propia para el modelo, se agrega foto_url (se usa esa; la del
+    proveedor queda en foto como respaldo). Los de stock de casa (id "casa-...") se buscan por nombre."""
     productos, sin_foto = [], []
     de_casa = _ojotas_de_casa(catalogo) if (OJOTAS_SOLO_CASA and not g5) else set()
+    portadas_id, portadas_nombre = ({}, {}) if g5 else cargar_portadas_laimp()
+    con_portada_propia = 0
     for producto in catalogo["products"]:
         talles_del_modelo = producto["sizes"]
         if producto["id"] in de_casa:
@@ -571,12 +612,21 @@ def armar_productos(catalogo, g5=False):
             continue
         texto = (f"⭐ CALIDAD G5\n{producto['name']}\nTalles europeos: {talles}" if g5
                  else f"{producto['name']}\n{talles}")
-        productos.append({
+        item = {
             "id": producto["id"], "name": producto["name"],
             "texto": texto, "foto": producto["images"][0]["lg"],
-        })
+        }
+        portada = portadas_id.get(producto["id"])
+        if not portada and str(producto["id"]).startswith("casa-"):
+            portada = portadas_nombre.get(_solo_alfanumerico(producto["name"]))
+        if portada:
+            item["foto_url"] = portada
+            con_portada_propia += 1
+        productos.append(item)
     if sin_foto:
         print(f"⚠️ {len(sin_foto)} modelo(s) con stock pero SIN foto en el catálogo, no se mandan: {', '.join(sin_foto)}")
+    if not g5:
+        print(f"🖼️ {con_portada_propia} de {len(productos)} modelos van con la portada de la tienda de L.A IMP.")
     return productos
 
 
@@ -991,7 +1041,16 @@ def _limpiar_antes_de_reintentar(page, texto, id_base):
 def enviar_foto_con_texto(page, producto, id_base=None):
     """id_base: id del último mensaje del chat ANTES de empezar con este modelo (se mantiene igual entre
     el intento 1 y el 2, para saber si algo de este modelo ya salió)."""
-    foto = obtener_foto_url(producto["foto_url"]) if producto.get("foto_url") else obtener_foto(producto["foto"])
+    if producto.get("foto_url"):
+        try:
+            foto = obtener_foto_url(producto["foto_url"])
+        except Exception as error:
+            if not producto.get("foto"):
+                raise
+            print(f"  ⚠️ {producto['name']}: no pude bajar la portada de la tienda ({error}); mando la del proveedor.")
+            foto = obtener_foto(producto["foto"])
+    else:
+        foto = obtener_foto(producto["foto"])
     copiar_imagen_al_portapapeles(foto)
     _cerrar_vista_previa(page)              # una vista previa colgada taparía la caja de texto
     if id_base is None:
@@ -1235,11 +1294,22 @@ def enviar_tanda(p, grupo, productos, estado=None, guardar=None, paso_manual=Fal
                 print(f"Pausa de {pausa:.0f}s antes del mensaje final de la tienda...")
                 time.sleep(pausa)
             promo = enviar_mensaje("promo_enviada", MENSAJE_PROMO_TIENDA, "el mensaje final de la tienda")
+        links = None
+        if incluir_br:
+            # Lo último de todo (26/11): el link de la tienda para pedir y el del catálogo para compartir (solo fotos).
+            resultados = []
+            for marca, texto, nombre in (("link_tienda_enviado", MENSAJE_LINK_TIENDA, "el link de la tienda para pedidos"),
+                                         ("link_catalogo_enviado", MENSAJE_LINK_CATALOGO, "el link del catálogo para compartir")):
+                if not marcas.get(marca):
+                    time.sleep(random.uniform(*PAUSA_ENTRE_ENVIOS))
+                resultados.append(enviar_mensaje(marca, texto, nombre))
+            links = all(resultados)
         esperar_envios_pendientes(page)
     finally:
         contexto.close()
     return {"enviados": cuenta["enviados"], "fallidos": cuenta["fallidos"], "precios": precios,
-            "precios_g5": precios_g5, "precios_indumentaria": precios_ind, "promo": promo, "neceser": neceser}
+            "precios_g5": precios_g5, "precios_indumentaria": precios_ind, "promo": promo, "neceser": neceser,
+            "links": links}
 
 
 # --- Estado diario -----------------------------------------------------------------
@@ -1400,6 +1470,8 @@ def ejecutar_envio_real(estado, hora_objetivo=None):
             estado["resultado"] += f", neceser={resumen['neceser']}"
         if resumen.get("promo") is not None:
             estado["resultado"] += f", mensaje final={resumen['promo']}"
+        if resumen.get("links") is not None:
+            estado["resultado"] += f", links={resumen['links']}"
         if resumen["fallidos"]:
             avisar("Bot de WhatsApp", f"Terminó, pero {resumen['fallidos']} modelo(s) no salieron. Revisá el log.")
         if not resumen["precios"]:
@@ -1412,6 +1484,8 @@ def ejecutar_envio_real(estado, hora_objetivo=None):
             avisar("Bot de WhatsApp", "El NECESER no se mandó completo: revisá el grupo.")
         if resumen.get("promo") is False:
             avisar("Bot de WhatsApp", "El mensaje final de la tienda NO salió: revisá el grupo y mandalo a mano si falta.")
+        if resumen.get("links") is False:
+            avisar("Bot de WhatsApp", "Los links de la tienda y del catálogo NO salieron completos: revisá el grupo y mandalos a mano si faltan.")
         print(f"🏁 {estado['resultado']}")
         anunciar_proximo_envio(estado)
     except (SesionVencida, GrupoNoEncontrado, EnvioBloqueado) as error:
@@ -1525,7 +1599,8 @@ def modo_prueba(limite, paso_manual):
                                productos_indumentaria=productos_ind, productos_neceser=productos_nec)
     print(f"🏁 Prueba terminada: {resumen}")
     bien = (not resumen["fallidos"] and resumen["precios"] and resumen["precios_g5"] is not False
-            and resumen["precios_indumentaria"] is not False and resumen.get("promo") is not False)
+            and resumen["precios_indumentaria"] is not False and resumen.get("promo") is not False
+            and resumen.get("links") is not False)
     return 0 if bien else 1
 
 
@@ -1563,12 +1638,14 @@ def modo_textos_prueba(cuales=None):
     y neceser (o solo los de `cuales`, por ejemplo ["br"]). No toca el grupo real."""
     textos = [("br", "precios BR", MENSAJE_FINAL_PRECIOS),
               ("indumentaria", "precios de indumentaria", MENSAJE_PRECIOS_INDUMENTARIA),
-              ("neceser", "precios de neceser", MENSAJE_PRECIOS_NECESER)]
+              ("neceser", "precios de neceser", MENSAJE_PRECIOS_NECESER),
+              ("links", "link de la tienda para pedidos", MENSAJE_LINK_TIENDA),
+              ("links", "link del catálogo para compartir", MENSAJE_LINK_CATALOGO)]
     if cuales:
         textos = [t for t in textos if t[0] in [c.lower() for c in cuales]]
     textos = [(nombre, texto) for _, nombre, texto in textos]
     if not textos:
-        print("❌ Elegí al menos uno de: br, indumentaria, neceser.")
+        print("❌ Elegí al menos uno de: br, indumentaria, neceser, links.")
         return 2
     with sync_playwright() as p:
         contexto, page = abrir_whatsapp(p)
@@ -1703,6 +1780,8 @@ def modo_dry_run():
         print("[8] MENSAJE DE PRECIOS DE INDUMENTARIA:" + chr(10) + MENSAJE_PRECIOS_INDUMENTARIA)
     print("-" * 40)
     print("[9] MENSAJE FINAL DE LA TIENDA:" + chr(10) + MENSAJE_PROMO_TIENDA)
+    print("-" * 40)
+    print("[10] LINKS (lo último de todo, cada uno en su mensaje):" + chr(10) + MENSAJE_LINK_TIENDA + chr(10) + "···" + chr(10) + MENSAJE_LINK_CATALOGO)
     print("-" * 40)
     print(f"Grupo de prueba: «{GRUPO_PRUEBA}» | grupo real: {GRUPO_REAL!r} | "
           f"ventana diaria {HORA_DESDE[0]:02d}:{HORA_DESDE[1]:02d}-{HORA_HASTA[0]:02d}:{HORA_HASTA[1]:02d}")
