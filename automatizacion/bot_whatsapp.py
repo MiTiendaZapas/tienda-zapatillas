@@ -123,7 +123,7 @@ HORA_DESDE = (5, 45)              # cada día se sortea una hora entre estas dos
 HORA_HASTA = (6, 10)
 PRECALENTAR_MIN = 12              # WhatsApp Web se abre esta cantidad de minutos ANTES de la hora sorteada
 ESPERA_TRAS_CARGAR_SEG = 90      # pausa tras cargar la lista de chats, antes del primer envío
-DIAS_SIN_ENVIO = (6,)            # días en que NO se manda stock (0 = lunes ... 6 = domingo)
+DIAS_SIN_ENVIO = ()              # días en que NO se manda stock (0 = lunes ... 6 = domingo); vacío = todos los días, domingos incluidos (29/11/2026)
 TOLERANCIA_TARDE_MIN = 120        # si la laptop estaba apagada a esa hora, se manda igual hasta 2 h después
 MAX_INTENTOS_DIA = 4
 ESPERA_ENTRE_INTENTOS_MIN = 15
